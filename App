@@ -1,0 +1,245 @@
+library(shiny)
+library(readxl)
+
+# Función de moda
+moda <- function(x) {
+  ux <- unique(x)
+  ux[which.max(tabulate(match(x, ux)))]
+}
+
+# ============================
+#        INTERFAZ UI
+# ============================
+
+ui <- fluidPage(
+  
+  # ======== ESTILOS CSS PERSONALIZADOS ========
+  tags$head(
+    tags$style(HTML("
+      /* Fuente general */
+      body, label, input, button, select, h1, h2, h3, h4, h5, h6 {
+        font-family: 'Century Gothic', sans-serif !important;
+      }
+
+      /* Título centrado */
+      .titulo-principal {
+        text-align: center;
+        font-size: 32px;
+        font-weight: bold;
+        color: #cc0000;
+        margin-bottom: 20px;
+      }
+
+      /* Botones azul y rojo */
+      .btn {
+        background-color: #0033cc !important;
+        color: white !important;
+        border-radius: 8px;
+        font-size: 15px;
+        border: none;
+      }
+
+      .btn:hover {
+        background-color: #cc0000 !important;
+        color: white !important;
+      }
+
+      /* Panel lateral */
+      .well {
+        background-color: #f2f6ff;
+        border-left: 4px solid #0033cc;
+      }
+
+      /* Línea separadora */
+      hr {
+        border-top: 2px solid #003366;
+      }
+
+      /* Tablas */
+      table {
+        border-collapse: collapse;
+        width: 50%;
+      }
+
+      th {
+        background-color: #003366;
+        color: white;
+        padding: 8px;
+        text-align: center;
+      }
+
+      td {
+        background-color: #f9f9f9;
+        padding: 8px;
+        text-align: center;
+      }
+
+      /* Contenedor centrado para la tabla */
+      .tabla-centrada {
+        display: flex;
+        justify-content: center;
+      }
+    "))
+  ),
+  
+  # Título centrado
+  div(class = "titulo-principal", "📊Análisis Estadístico de Datos📈"),
+  
+  sidebarLayout(
+    sidebarPanel(
+      fileInput("archivo", "Sube tu archivo (CSV o Excel)", 
+                accept = c(".csv", ".xlsx", ".xls")),
+      
+      uiOutput("varSelect"),
+      
+      selectInput("tipoComparacion", "Selecciona tipo de comparación:",
+                  choices = c("Ninguna", "Por Género", "Por Estrato")),
+      
+      tags$hr(),
+      helpText("Sube una base de datos con columnas: variables numéricas, ESTU_GENERO y FAMI_ESTRATOVIVIENDA.")
+    ),
+    
+    mainPanel(
+      h3("Resultados del análisis"),
+      
+      # Tabla centrada
+      div(class = "tabla-centrada",
+          tableOutput("estadisticas")
+      ),
+      
+      tags$hr(),
+      
+      h3("Histograma de la variable seleccionada"),
+      plotOutput("histograma"),
+      tags$hr(),
+      
+      conditionalPanel(
+        condition = "input.tipoComparacion == 'Por Género'",
+        h3("Gráfico de cajas por género"),
+        plotOutput("boxplotGenero")
+      ),
+      
+      conditionalPanel(
+        condition = "input.tipoComparacion == 'Por Estrato'",
+        h3("Gráfico de torta de Estratos respecto al puntaje"),
+        plotOutput("graficoTorta")
+      ),
+      
+      tags$hr(),
+      h4("Vista previa de los datos"),
+      tableOutput("vistaDatos")
+    )
+  )
+)
+
+# ============================
+#         SERVIDOR
+# ============================
+
+server <- function(input, output) {
+  
+  datos <- reactive({
+    req(input$archivo)
+    ext <- tools::file_ext(input$archivo$name)
+    
+    if (ext == "csv") {
+      read.csv(input$archivo$datapath, header = TRUE, sep = ",")
+    } else if (ext %in% c("xlsx", "xls")) {
+      read_excel(input$archivo$datapath)
+    } else {
+      showNotification("Formato no compatible. Usa CSV o Excel.", type = "error")
+      return(NULL)
+    }
+  })
+  
+  output$varSelect <- renderUI({
+    req(datos())
+    num_vars <- names(datos())[sapply(datos(), is.numeric)]
+    selectInput("variable", "Selecciona una variable numérica:",
+                choices = num_vars)
+  })
+  
+  output$estadisticas <- renderTable({
+    req(input$variable)
+    data <- datos()[[input$variable]]
+    data <- data[!is.na(data)]
+    
+    media <- mean(data)
+    mediana <- median(data)
+    moda_val <- moda(data)
+    desv <- sd(data)
+    rango_inf <- media - desv
+    rango_sup <- media + desv
+    
+    data.frame(
+      Estadístico = c("Media", "Mediana", "Moda", 
+                      "Desviación Estándar", 
+                      "Rango Inferior (media - sd)", 
+                      "Rango Superior (media + sd)"),
+      Valor = round(c(media, mediana, moda_val, desv, rango_inf, rango_sup), 3)
+    )
+  })
+  
+  output$histograma <- renderPlot({
+    req(input$variable)
+    data <- datos()[[input$variable]]
+    data <- data[!is.na(data)]
+    
+    hist(data,
+         main = paste("Histograma de", input$variable),
+         xlab = input$variable,
+         col = "skyblue",
+         border = "white",
+         breaks = "Sturges")
+    
+    abline(v = mean(data), col = "red", lwd = 2)
+    abline(v = mean(data) - sd(data), col = "darkgreen", lty = 2, lwd = 2)
+    abline(v = mean(data) + sd(data), col = "darkgreen", lty = 2, lwd = 2)
+  })
+  
+  output$boxplotGenero <- renderPlot({
+    req(datos(), input$variable)
+    df <- datos()
+    
+    if (!"ESTU_GENERO" %in% names(df)) {
+      showNotification("No se encontró la columna 'ESTU_GENERO'.", type = "error")
+      return(NULL)
+    }
+    
+    df <- df[df$ESTU_GENERO %in% c("M", "F"), ]
+    df$ESTU_GENERO <- factor(df$ESTU_GENERO, labels = c("Masculino", "Femenino"))
+    
+    boxplot(df[[input$variable]] ~ df$ESTU_GENERO,
+            main = paste("Comparación de", input$variable, "por género"),
+            xlab = "Género",
+            ylab = input$variable,
+            col = c("lightblue", "lightpink"))
+  })
+  
+  output$graficoTorta <- renderPlot({
+    req(datos(), input$variable)
+    df <- datos()
+    
+    if (!"FAMI_ESTRATOVIVIENDA" %in% names(df)) {
+      showNotification("No se encontró la columna 'FAMI_ESTRATOVIVIENDA'.", type = "error")
+      return(NULL)
+    }
+    
+    df <- df[!is.na(df$FAMI_ESTRATOVIVIENDA), ]
+    estratos <- as.factor(df$FAMI_ESTRATOVIVIENDA)
+    
+    promedio <- tapply(df[[input$variable]], estratos, mean, na.rm = TRUE)
+    
+    pie(promedio,
+        labels = paste("Estrato", names(promedio), "\nPromedio:", round(promedio, 2)),
+        col = rainbow(length(promedio)),
+        main = paste("Promedio de", input$variable, "por Estrato"))
+  })
+  
+  output$vistaDatos <- renderTable({
+    head(datos())
+  })
+}
+
+# Ejecutar app
+shinyApp(ui, server)
